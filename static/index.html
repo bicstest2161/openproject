@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>OpenProject Timesheet Automation</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Arial, sans-serif; background: #f0f2f5; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
+    .card { background: white; padding: 2rem; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.1); width: 100%; max-width: 560px; }
+    h2 { margin-bottom: 1.5rem; color: #1a1a2e; text-align: center; }
+    .upload-area { border: 2px dashed #4a90e2; border-radius: 8px; padding: 2rem; text-align: center; cursor: pointer; transition: background 0.2s; }
+    .upload-area:hover { background: #f0f7ff; }
+    .upload-area input { display: none; }
+    .upload-area p { color: #555; margin-top: 0.5rem; font-size: 0.9rem; }
+    #file-name { margin-top: 0.5rem; font-size: 0.85rem; color: #4a90e2; font-weight: bold; }
+    button { width: 100%; margin-top: 1.2rem; padding: 0.75rem; background: #4a90e2; color: white; border: none; border-radius: 8px; font-size: 1rem; cursor: pointer; transition: background 0.2s; }
+    button:hover { background: #357abd; }
+    button:disabled { background: #aaa; cursor: not-allowed; }
+    #status-box { margin-top: 1.5rem; display: none; }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.6rem; margin-bottom: 1rem; }
+    .stat { background: #f8f9fa; border-radius: 8px; padding: 0.6rem; text-align: center; }
+    .stat .val { font-size: 1.5rem; font-weight: bold; }
+    .stat .lbl { font-size: 0.72rem; color: #666; margin-top: 2px; }
+    .total .val { color: #4a90e2; }
+    .passed .val { color: #28a745; }
+    .failed-stat .val { color: #dc3545; }
+    .login-stat .val { font-size: 1.1rem; }
+    .login-success { color: #28a745; }
+    .login-failed { color: #dc3545; }
+    .login-pending { color: #aaa; }
+    #status-row { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.7rem; font-weight: bold; }
+    #log-area { background: #1a1a2e; color: #a8ff78; font-family: monospace; font-size: 0.82rem; padding: 1rem; border-radius: 8px; max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
+    .badge { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 0.8rem; font-weight: bold; }
+    .queued { background: #fff3cd; color: #856404; }
+    .running { background: #cce5ff; color: #004085; }
+    .completed { background: #d4edda; color: #155724; }
+    .failed { background: #f8d7da; color: #721c24; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>⏱ Timesheet Automation</h2>
+    <div class="upload-area" onclick="document.getElementById('file-input').click()">
+      <svg width="40" height="40" fill="#4a90e2" viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zm-14 9v2h14v-2H5z"/></svg>
+      <p>Click to upload your Excel file</p>
+      <div id="file-name">No file selected</div>
+      <input type="file" id="file-input" accept=".xlsx" onchange="onFileChange(event)" />
+    </div>
+    <button id="run-btn" onclick="runAutomation()" disabled>Run Automation</button>
+    <div id="status-box">
+      <div class="stats">
+        <div class="stat total"><div class="val" id="s-total">0</div><div class="lbl">Total</div></div>
+        <div class="stat passed"><div class="val" id="s-passed">0</div><div class="lbl">Passed</div></div>
+        <div class="stat failed-stat"><div class="val" id="s-failed">0</div><div class="lbl">Failed</div></div>
+        <div class="stat login-stat"><div class="val login-pending" id="s-login">—</div><div class="lbl">Login</div></div>
+      </div>
+      <div id="status-row">Status: <span id="status-badge" class="badge">-</span></div>
+      <div id="log-area"></div>
+    </div>
+  </div>
+
+  <script>
+    let selectedFile = null;
+    let pollInterval = null;
+
+    function onFileChange(e) {
+      selectedFile = e.target.files[0];
+      document.getElementById('file-name').textContent = selectedFile ? selectedFile.name : 'No file selected';
+      document.getElementById('run-btn').disabled = !selectedFile;
+    }
+
+    async function runAutomation() {
+      if (!selectedFile) return;
+      const btn = document.getElementById('run-btn');
+      btn.disabled = true;
+
+      const formData = new FormData();
+      formData.append('file', selectedFile);
+
+      const res = await fetch('/upload', { method: 'POST', body: formData });
+      const data = await res.json();
+      const jobId = data.job_id;
+
+      document.getElementById('status-box').style.display = 'block';
+      document.getElementById('log-area').textContent = '';
+      pollStatus(jobId);
+    }
+
+    function pollStatus(jobId) {
+      if (pollInterval) clearInterval(pollInterval);
+      pollInterval = setInterval(async () => {
+        const res = await fetch(`/status/${jobId}`);
+        const data = await res.json();
+
+        const badge = document.getElementById('status-badge');
+        badge.textContent = data.status;
+        badge.className = `badge ${data.status}`;
+
+        document.getElementById('s-total').textContent = data.total ?? 0;
+        document.getElementById('s-passed').textContent = data.passed ?? 0;
+        document.getElementById('s-failed').textContent = data.failed ?? 0;
+
+        const loginEl = document.getElementById('s-login');
+        const loginMap = { success: ['✔', 'login-success'], failed: ['✘', 'login-failed'], pending: ['—', 'login-pending'] };
+        const [icon, cls] = loginMap[data.login] ?? ['—', 'login-pending'];
+        loginEl.textContent = icon;
+        loginEl.className = `val ${cls}`;
+
+        const logArea = document.getElementById('log-area');
+        logArea.textContent = data.logs.join('\n');
+        logArea.scrollTop = logArea.scrollHeight;
+
+        if (data.status === 'completed' || data.status === 'failed') {
+          clearInterval(pollInterval);
+          document.getElementById('run-btn').disabled = false;
+        }
+      }, 2000);
+    }
+  </script>
+</body>
+</html>
